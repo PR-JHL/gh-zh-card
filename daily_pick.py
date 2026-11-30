@@ -282,11 +282,11 @@ def main() -> None:
               f"({p['label']}, {p['days_old']} 天前建){flag}")
         print(f"   {(p.get('description') or '')[:100]}")
     print()
-    print("下一步：读 candidates.json 里的 readme，为每个项目写 payload.json，然后：")
-    print(f"  python copy_check.py daily/{today}/ --online   # 先体检文案和数字")
-    print(f"  python gh_card.py --payload daily/{today}/<slug>.json --offline "
-          f"--out daily/{today}/ --style <id> --check")
-    print("（--check 有 error 就改文案，别改排版）")
+    print("下一步：先把候选的 README 压成简报，再照简报写 payload.json：")
+    print(f"  python repo_brief.py --candidates daily/{today}/candidates.json --top 3 --full")
+    print("  （--full 会取全文并刷新数字；不加就只用存下来的 1800 字片段，结构和命令会不全）")
+    print("然后：")
+    print(f"  python card_build.py daily/{today}/<slug>.json --style <id>   # 体检+渲染+自检+档案")
 
 
 if __name__ == "__main__":

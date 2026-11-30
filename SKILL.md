@@ -32,6 +32,19 @@ python gh_card.py --fetch owner/repo --payload p.json --out out/
 
 只看仓库 description 写出来的卡一定是空话。要么读 README，要么读 `SKILL.md` / 文档首页。
 
+**先把它压成简报**（省掉读三千字英文的税，也避免把安装命令抄错）：
+
+```bash
+python repo_brief.py owner/repo
+python repo_brief.py --candidates daily/<date>/candidates.json --top 3 --full
+```
+
+简报给三样东西：**前两段真话**（清掉徽章/图片/HTML）、**README 结构**（前 12 个标题）、
+**原样摘出的命令**（一个字符没改）。前两段里会优先挑一段中文 —— README 后面作者用中文写的
+「为什么做这个」，往往比英文摘要更接近卡片要说的话。
+
+它不评价项目好坏、不写中文文案。判断和写字还是你的事。
+
 ### 3. 写 payload
 
 ```json
@@ -138,6 +151,15 @@ python gh_card.py --payload p.json --offline --out out/ --check
 省掉放不下的，`--check` 里只会出一条 `[信息] DATA_FITTED`。别为了它去改数据。
 
 **「文案的问题」用 `copy_check.py` 管（渲染前），「版面的问题」用 `--check` 管（渲染后）。**
+
+**改了排版/风格之后**（这是维护工具本身时才做的事），别只看「有没有报错」，还要看「动了哪些卡」：
+
+```bash
+python selftest.py --baseline docs/baseline.json        # 逐张比 sha256，报出变了的卡
+python selftest.py --baseline docs/baseline.json --update-baseline   # 确认改动有意，重定基线
+```
+
+它连带渲染时钟一起比（页脚有「N 天前」），所以隔天比也不会全变。全量 396 张默认多进程跑，约 1 分钟。
 
 **然后看图，只检查机器判不了的东西：**
 

@@ -92,6 +92,24 @@ python gh_card.py --payload payloads/pinky.json --offline --out examples/ --name
 | `*.md` | Markdown 版，做 issue、公众号正文 |
 | `*.caption.txt` | 自媒体文案 + hashtag |
 
+## 写文案之前：把 README 压成简报
+
+```bash
+python repo_brief.py meta/astryx                       # 抓 README + 元数据
+python repo_brief.py --candidates daily/2026-11-30/candidates.json --top 3 --full
+python repo_brief.py --readme-file README.md   # 离线
+```
+
+它只做三件事，不做判断：清掉徽章/图片/HTML 留下**前两段真话**、列出 **README 结构**、
+把**命令原样摘出来**（一个字符都不改 —— 抄错命令比不写更糟）。它不评价项目好坏，也不写中文文案，
+那是 agent 的活。
+
+真实效果（三个仓库实测）：README 6991 字 → 简报 1279 字（18%），11703 字 → 1289 字（11%），
+摘出的命令**逐条都能在原文里逐字找到**；其中两个仓库的简报直接给出了当初卡片上用的那条命令。
+
+一个诚实的细节：`daily_pick` 存的是 **1800 字的截断片段**，用它出的简报会缺结构和命令 ——
+所以简报开头会明说「只有 1800 字片段」，`--full` 则会去取全文并顺手刷新数字。
+
 ## 风格
 
 卡片外观完全由 `styles/<id>.json` 决定，改配色不用碰代码：
@@ -224,13 +242,30 @@ python gh_card.py --payload payloads/pinky.json --offline --out out/ --check
 改风格、改排版之后跑一遍回归：
 
 ```bash
-python selftest.py            # 44 套风格 × 8 份 payload，逐张自检（约 3 分钟）
-python selftest.py --quick    # 6 套代表风格，十来秒
-python copy_check.py --selftest   # 体检工具自己的用例（好文案要放行、坏文案要被抓到）
+python selftest.py                          # 44 套风格 × 9 份 payload = 396 张，逐张自检
+python selftest.py --quick                  # 6 套代表风格，几秒
+python selftest.py --jobs 1                 # 串行跑（排查问题时）
+python copy_check.py --selftest             # 体检工具自己的用例（好文案要放行、坏文案要被抓到）
 ```
 
-`selftest.py` 里有两道「自检本身有没有坏」的护栏：缺字形样本必须被抓到豆腐块，
-只有名字和一句定位的样本必须被报出 `THIN_CARD` —— 报不出来就算失败。
+**改完之后，到底动了哪几张卡？** 用基线：
+
+```bash
+python selftest.py --baseline docs/baseline.json                  # 逐张比 sha256
+python selftest.py --baseline docs/baseline.json --update-baseline # 确认改动是有意的，重新定基线
+```
+
+两件事值得说清：
+
+- **为什么快**：每张卡彼此独立，所以分给多个进程（默认最多 8 个）。全量 396 张从 **285s 降到 53s**，
+  结果和串行逐字节相同（报告也相同，只差耗时字段）。
+- **为什么基线要连时钟一起存**：页脚有「N 天前」。不冻结渲染时钟的话，隔一天再比，396 张会**全变** ——
+  那是时间在动，不是代码在动。所以基线文件里存了 `frozen_clock`，对比时用同一个时刻重渲。
+  基线是**本机的**（字体不同，像素就不同），所以没有进仓库；第一次在你机器上跑会自动新建。
+
+`selftest.py` 里还有三道「自检本身有没有坏」的护栏：缺字形样本必须被抓到豆腐块、
+只有名字和一句定位的样本必须被报出 `THIN_CARD`、类型全写错的 payload 必须被报出
+`PAYLOAD_FIXED` —— 任何一条报不出来都算失败。
 
 `--sheet docs/long-copy.jpg` 还能拼一张「同一份超长文案在 8 套风格下的样子」，改排版前后对比很直观。
 

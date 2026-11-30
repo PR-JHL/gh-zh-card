@@ -19,6 +19,8 @@ docs/styles-gallery.png
 # 自检产物
 *.check.png
 selftest-report.json
+# 像素基线是本机的（字体不同像素就不同），不进仓库；第一次跑会自动新建
+docs/baseline.json
 
 # 本地环境
 .venv/

@@ -22,8 +22,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -118,6 +121,72 @@ def check_one(payload: dict, style: dict, out_png: Path):
     return card_check.check(audit, payload), audit
 
 
+# ---------------------------------------------------------------- 并行 + 基线
+# 全量自检原来串行跑 44×9 ≈ 4 分钟，改一次排版就要等四分钟，于是「改完跑一遍」经常被跳过。
+# 这里把每张卡分给多个进程；结果是同一份 —— 只是不再用墙钟时间换耐心。
+#
+# 另一件事是**可复现**：页脚有「N 天前」，昨天存的图今天比会全变（那是时间在动，不是代码在动）。
+# 所以基线必须连「渲染时钟」一起存下来；对比时用基线里的时钟，逐张比 sha256。
+# 这两件事以前是我手写临时脚本做的，两次都写错（一次取错了 key，一次忘了冻时钟）。
+
+
+def _init_worker(frozen_iso: str | None) -> None:
+    if not frozen_iso:
+        return
+    from datetime import datetime as _dt
+
+    frozen = _dt.fromisoformat(frozen_iso)
+
+    class Frozen(_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen if tz is None else frozen.astimezone(tz)
+
+    gh_card.datetime = Frozen
+
+
+def _worker(task):
+    """渲染一张卡 + 自检，返回可 JSON 化的结果（进程间只传这个）。"""
+    import hashlib
+
+    name, style_id, payload = task
+    with tempfile.TemporaryDirectory() as td:
+        png = Path(td) / f"{name}-{style_id}.png"
+        audit = gh_card.Audit()
+        gh_card.render(dict(payload), png, gh_card.load_style(style_id), audit=audit)
+        digest = hashlib.sha256(png.read_bytes()).hexdigest()
+    findings = card_check.check(audit, payload)
+    return {"fixture": name, "style": style_id, "sha": digest, "scale": audit.scale,
+            "dropped": list(audit.dropped), "truncated": list(audit.truncated),
+            "findings": [dict(f.__dict__) for f in findings]}
+
+
+def run_all(fixtures: list[tuple], style_ids: list[str], jobs: int = 1,
+            frozen: str | None = None) -> list[dict]:
+    tasks = [(name, sid, payload) for name, payload, _note in fixtures for sid in style_ids]
+    if jobs <= 1:
+        _init_worker(frozen)
+        return [_worker(t) for t in tasks]
+    import multiprocessing as mp
+
+    with mp.Pool(processes=jobs, initializer=_init_worker, initargs=(frozen,)) as pool:
+        return pool.map(_worker, tasks, chunksize=max(1, len(tasks) // (jobs * 4)))
+
+
+def build_baseline(results: list[dict], frozen: str) -> dict:
+    return {"version": 1, "frozen_clock": frozen,
+            "shas": {f"{r['fixture']}/{r['style']}": r["sha"] for r in results}}
+
+
+def compare_baseline(base: dict, results: list[dict]) -> tuple[list, list, list]:
+    old = base.get("shas") or {}
+    new = {f"{r['fixture']}/{r['style']}": r["sha"] for r in results}
+    changed = sorted(k for k in new if k in old and old[k] != new[k])
+    added = sorted(k for k in new if k not in old)
+    removed = sorted(k for k in old if k not in new)
+    return changed, added, removed
+
+
 def make_sheet(payload: dict, path: Path) -> None:
     from PIL import Image, ImageDraw
 
@@ -188,6 +257,11 @@ def main() -> int:
     ap.add_argument("--quick", action="store_true", help="只跑 6 套代表风格")
     ap.add_argument("--sheet", help="拼一张长文案对比图到指定路径")
     ap.add_argument("--json", help="把结果写成 JSON")
+    ap.add_argument("--jobs", type=int, default=0,
+                    help="并行进程数（默认自动，最多 8；1 = 串行）")
+    ap.add_argument("--baseline", help="基线 JSON：不存在就写入，存在就逐张比 sha256")
+    ap.add_argument("--update-baseline", action="store_true", help="覆盖已有基线")
+    ap.add_argument("--clock", help="冻结渲染时钟（ISO 时间），默认用基线里记的那个")
     args = ap.parse_args()
 
     style_files = sorted((HERE / "styles").glob("*.json"))
@@ -197,66 +271,111 @@ def main() -> int:
         raise SystemExit("styles/ 里没有风格")
 
     fixtures = load_fixtures()
-    print(f"gh-zh-card selftest · {len(style_files)} 套风格 × {len(fixtures)} 份 payload")
+    jobs = args.jobs if args.jobs and args.jobs > 0 else min(8, os.cpu_count() or 1)
+    frozen = args.clock
+    if args.baseline and not args.update_baseline and not frozen and Path(args.baseline).exists():
+        try:
+            frozen = json.loads(Path(args.baseline).read_text(encoding="utf-8")).get("frozen_clock")
+        except ValueError:
+            frozen = None
+    if not frozen:
+        frozen = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+    print(f"gh-zh-card selftest · {len(style_files)} 套风格 × {len(fixtures)} 份 payload"
+          f" · {jobs} 进程")
+    if args.baseline or args.clock:
+        print(f"渲染时钟冻结在 {frozen}（页脚有「N 天前」，不冻结就没法逐张比 sha256）")
     ident_bad = check_fit_ident()
     print(f"标识符行护栏 {'✓ 原样 / 缩字号 / 中间省略 三条路都对' if not ident_bad else '✗ ' + ident_bad[0]}")
-    report = {"styles": len(style_files), "fixtures": [], "ok": not ident_bad}
-    tmpdir = tempfile.TemporaryDirectory()
-    try:
-        for name, payload, note in fixtures:
-            rows = []
-            for sf in style_files:
-                findings, audit = check_one(payload, gh_card.load_style(sf.stem),
-                                            Path(tmpdir.name) / f"{name}-{sf.stem}.png")
-                rows.append({"style": sf.stem, "scale": audit.scale,
-                             "dropped": audit.dropped, "truncated": audit.truncated,
-                             "findings": [f.__dict__ for f in findings]})
-            errors = [f for r in rows for f in r["findings"] if f["level"] == "error"]
-            layout = [f for f in errors if f["code"] in LAYOUT_ERRORS]
-            copy = [f for f in errors if f["code"].startswith("COPY_")]
-            glyphs = [f for f in errors if f["code"] == "GLYPH_MISSING"]
-            warns = [f for r in rows for f in r["findings"] if f["level"] == "warn"]
+    report = {"styles": len(style_files), "fixtures": [], "ok": not ident_bad,
+              "jobs": jobs, "frozen_clock": frozen}
+    started = time.perf_counter()
+    results = run_all(fixtures, [sf.stem for sf in style_files], jobs, frozen)
+    elapsed = time.perf_counter() - started
+    by_fixture: dict[str, list[dict]] = {}
+    for r in results:
+        by_fixture.setdefault(r["fixture"], []).append(r)
+    for name, payload, note in fixtures:
+        rows = by_fixture.get(name, [])
+        errors = [f for r in rows for f in r["findings"] if f["level"] == "error"]
+        layout = [f for f in errors if f["code"] in LAYOUT_ERRORS]
+        copy = [f for f in errors if f["code"].startswith("COPY_")]
+        glyphs = [f for f in errors if f["code"] == "GLYPH_MISSING"]
+        warns = [f for r in rows for f in r["findings"] if f["level"] == "warn"]
 
-            if name == "tofu":
-                ok = bool(glyphs)
-                print(f"{name:8} 缺字形护栏 {'✓ 自检抓到了' if ok else '✗ 没抓到（自检失效）'}")
-            elif name == "thin":
-                # 这张卡版面本身是干净的，唯一的错就是「太空」—— 自检必须自己说出来，
-                # 否则「版面通过」就成了「内容很薄也放行」。
-                thin = [f for r in rows for f in r["findings"] if f["code"] == "THIN_CARD"]
-                ok = not layout and bool(thin)
-                print(f"{name:8} 太空护栏 {'✓ 自检抓到了' if thin else '✗ 没抓到（自检失效）'}"
-                      f"{'  · 还有 ' + str(len(layout)) + ' 个版面错误' if layout else ''}")
-            elif name == "messy":
-                # 这张卡的 payload 类型是坏的：渲染器必须自己救回来并说出来，
-                # 而不是渲染出单字痛点、或者干脆崩掉。
-                fixed = [f for r in rows for f in r["findings"] if f["code"] == "PAYLOAD_FIXED"]
-                ok = not layout and bool(fixed)
-                print(f"{name:8} 类型护栏 {'✓ 自检抓到了 ' + str(len(fixed)) + ' 处修正' if fixed else '✗ 没抓到（自检失效）'}"
-                      f"{'  · 还有 ' + str(len(layout)) + ' 个版面错误' if layout else ''}")
-            else:
-                ok = not layout
-                scaled = sum(1 for r in rows if r["scale"] < 1.0)
-                tail = f"{scaled}/{len(rows)} 张自动缩了字号" if scaled else ""
-                print(f"{name:8} {len(rows) - len({r['style'] for r in rows if any(f['code'] in LAYOUT_ERRORS for f in r['findings'])})}"
-                      f"/{len(rows)} 套版面干净"
-                      f"{'  · ' + tail if tail else ''}"
-                      f"{'  · ' + str(len(copy)) + ' 条文案提示' if copy else ''}"
-                      f"{'  · ' + str(len(warns)) + ' 条可读性提醒' if warns else ''}"
-                      f"  {'✓' if ok else '✗'}")
-                for r in rows:
-                    bad = [f for f in r["findings"] if f["level"] == "error"
-                           and (f["code"] in LAYOUT_ERRORS or f["code"] == "GLYPH_MISSING")]
-                    for f in bad:
-                        print(f"         {r['style']}: {f['code']} {f['message']}")
-            if not ok:
+        if name == "tofu":
+            ok = bool(glyphs)
+            print(f"{name:8} 缺字形护栏 {'✓ 自检抓到了' if ok else '✗ 没抓到（自检失效）'}")
+        elif name == "thin":
+            # 这张卡版面本身是干净的，唯一的错就是「太空」—— 自检必须自己说出来，
+            # 否则「版面通过」就成了「内容很薄也放行」。
+            thin = [f for r in rows for f in r["findings"] if f["code"] == "THIN_CARD"]
+            ok = not layout and bool(thin)
+            print(f"{name:8} 太空护栏 {'✓ 自检抓到了' if thin else '✗ 没抓到（自检失效）'}"
+                  f"{'  · 还有 ' + str(len(layout)) + ' 个版面错误' if layout else ''}")
+        elif name == "messy":
+            # 这张卡的 payload 类型是坏的：渲染器必须自己救回来并说出来，
+            # 而不是渲染出单字痛点、或者干脆崩掉。
+            fixed = [f for r in rows for f in r["findings"] if f["code"] == "PAYLOAD_FIXED"]
+            ok = not layout and bool(fixed)
+            print(f"{name:8} 类型护栏 {'✓ 自检抓到了 ' + str(len(fixed)) + ' 处修正' if fixed else '✗ 没抓到（自检失效）'}"
+                  f"{'  · 还有 ' + str(len(layout)) + ' 个版面错误' if layout else ''}")
+        else:
+            ok = not layout
+            scaled = sum(1 for r in rows if r["scale"] < 1.0)
+            tail = f"{scaled}/{len(rows)} 张自动缩了字号" if scaled else ""
+            print(f"{name:8} {len(rows) - len({r['style'] for r in rows if any(f['code'] in LAYOUT_ERRORS for f in r['findings'])})}"
+                  f"/{len(rows)} 套版面干净"
+                  f"{'  · ' + tail if tail else ''}"
+                  f"{'  · ' + str(len(copy)) + ' 条文案提示' if copy else ''}"
+                  f"{'  · ' + str(len(warns)) + ' 条可读性提醒' if warns else ''}"
+                  f"  {'✓' if ok else '✗'}")
+            for r in rows:
+                bad = [f for f in r["findings"] if f["level"] == "error"
+                       and (f["code"] in LAYOUT_ERRORS or f["code"] == "GLYPH_MISSING")]
+                for f in bad:
+                    print(f"         {r['style']}: {f['code']} {f['message']}")
+        if not ok:
+            report["ok"] = False
+        report["fixtures"].append({"name": name, "note": note, "ok": ok,
+                                   "styles": rows})
+
+    print(f"\n{len(results)} 张卡 · {elapsed:.1f}s（{jobs} 进程）")
+
+    # ---- 基线：这次改动动了哪些卡 ----
+    if args.baseline:
+        path = Path(args.baseline)
+        if args.update_baseline or not path.exists():
+            if path.exists() and not args.update_baseline:
+                print(f"\n[基线] {path} 不存在 -> 新建（下次再跑就是对比）")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(build_baseline(results, frozen), ensure_ascii=False,
+                                       indent=1) + "\n", encoding="utf-8")
+            print(f"[基线] 已写入 {path}（{len(results)} 张，时钟 {frozen}）")
+        else:
+            base = json.loads(path.read_text(encoding="utf-8"))
+            changed, added, removed = compare_baseline(base, results)
+            common = len(results) - len(changed) - len(added)
+            print(f"\n[基线] {path.name}（时钟 {base.get('frozen_clock')}）："
+                  f"比了 {common + len(changed)} 张，一致 {common}")
+            for k in changed[:12]:
+                print(f"  变了  {k}")
+            if len(changed) > 12:
+                print(f"  … 还有 {len(changed) - 12} 张")
+            if added:
+                print(f"  新增  {len(added)} 张（基线里没有）：{', '.join(added[:6])}")
+            if removed:
+                extra = "" if len(removed) <= 6 else f" …共 {len(removed)} 张"
+                print(f"  没比  {len(removed)} 张（基线里有、这次没跑，比如用了 --quick）："
+                      f"{', '.join(removed[:6])}{extra}")
+            report["baseline"] = {"path": str(path), "changed": changed,
+                                  "added": added, "removed": removed}
+            if changed:
                 report["ok"] = False
-            report["fixtures"].append({"name": name, "note": note, "ok": ok,
-                                       "styles": rows})
-    finally:
-        tmpdir.cleanup()
+                print("  → 这些卡的像素变了。改排版时这正常；改了别的却不该变，就说明有误伤。")
 
     if args.json:
+        report["seconds"] = round(elapsed, 2)
         Path(args.json).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"\n明细: {args.json}")
 
