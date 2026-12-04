@@ -282,9 +282,10 @@ def main() -> None:
               f"({p['label']}, {p['days_old']} 天前建){flag}")
         print(f"   {(p.get('description') or '')[:100]}")
     print()
-    print("下一步：先把候选的 README 压成简报，再照简报写 payload.json：")
-    print(f"  python repo_brief.py --candidates daily/{today}/candidates.json --top 3 --full")
-    print("  （--full 会取全文并刷新数字；不加就只用存下来的 1800 字片段，结构和命令会不全）")
+    print("下一步：先把候选的 README 压成简报 + payload 骨架，再填文案：")
+    print(f"  python repo_brief.py --candidates daily/{today}/candidates.json --top 3 --full "
+          f"--payload-dir daily/{today}")
+    print("  （--full 会取全文并刷新数字；骨架里的 stats_fetched_at 就是这次抓取的时间）")
     print("然后：")
     print(f"  python card_build.py daily/{today}/<slug>.json --style <id>   # 体检+渲染+自检+档案")
 

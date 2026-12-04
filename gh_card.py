@@ -483,29 +483,57 @@ def normalize_payload(payload) -> tuple[dict, list[dict], list[dict]]:
 
 
 # ---------------------------------------------------------------- 抓数据
+PROXY_ENV = "GH_ZH_CARD_PROXY"   # 显式代理（只有它会被用；系统代理一律不读）
+
+
+def _api_session():
+    """GitHub API 用的 session：**不读系统代理**。
+
+    `requests` 默认 `trust_env=True`，会从环境变量**和 Windows 注册表**里捡代理。
+    这台机器的系统代理是坏的：捡到之后连 api.github.com 会被直接掐断，报成
+    `ProxyError`，而错误信息还会误导人去设 HTTPS_PROXY（那正是坏掉的那条路）。
+    所以这里一律 `trust_env=False`；确实需要代理的人设 `GH_ZH_CARD_PROXY=http://…`，
+    只有它会生效 —— 显式优于隐式。
+
+    其它入口（`daily_pick` / `copy_check` / `card_build` / `repo_brief` / `publish_repo`）
+    都是同样的做法，别只修一处。
+    """
+    if requests is None:
+        raise SystemExit("抓取数据需要 requests：pip install requests")
+    s = requests.Session()
+    s.trust_env = False
+    proxy = os.environ.get(PROXY_ENV)
+    if proxy:
+        s.proxies = {"http": proxy, "https": proxy}
+    s.headers.update({"Accept": "application/vnd.github+json", "User-Agent": "gh-card"})
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        s.headers["Authorization"] = f"Bearer {token}"
+    return s
+
+
 def fetch_repo(slug: str) -> dict:
     if requests is None:
         raise SystemExit("抓取数据需要 requests：pip install requests")
     if "/" not in slug:
         raise SystemExit(f"仓库格式应为 owner/repo，收到：{slug}")
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "gh-card"}
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    session = _api_session()
     last_err: Exception | None = None
     r = None
-    for attempt in range(3):  # 代理偶尔会被重置，重试两次基本都能过
+    for attempt in range(3):  # 网络层偶尔会断一下，重试两次基本都能过
         try:
-            r = requests.get(f"https://api.github.com/repos/{slug}",
-                             headers=headers, timeout=25)
+            r = session.get(f"https://api.github.com/repos/{slug}", timeout=25)
             break
         except Exception as e:  # noqa: BLE001 - 网络层什么都可能抛
             last_err = e
             time.sleep(1.5 * (attempt + 1))
     if r is None:
+        hint = (f"如果你确实要走代理，设 {PROXY_ENV}=http://…（系统代理一律不读）。"
+                if not os.environ.get(PROXY_ENV) else
+                f"{PROXY_ENV} 已设置为 {os.environ.get(PROXY_ENV)}，但它连不上。")
         raise SystemExit(
             f"连不上 GitHub API（{type(last_err).__name__}）。\n"
-            f"如果你在公司代理后面，设一个环境变量再试：HTTPS_PROXY=http://...\n"
+            f"本工具**不读系统代理**（这台机器的系统代理坏过，会把它拖死）。{hint}\n"
             f"或者先用 --offline 模式，把统计数字写进 payload（须来自 --fetch 或网页核实）。"
         )
     if r.status_code == 404:

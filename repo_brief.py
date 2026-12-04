@@ -278,11 +278,15 @@ def fetch_bundle(slug: str) -> tuple[str, dict]:
     """一次拿 repo 元数据 + README 原文。没有 token 时是 60 次/小时。"""
     import requests
 
+    # 和 daily_pick.py / gh_card.py 保持一致：不读环境变量和 Windows 注册表里的代理。
+    # 这台机器的系统代理是坏的，trust_env=True 时连 api.github.com 会被直接掐断。
+    S = requests.Session()
+    S.trust_env = False
     h = {"Accept": "application/vnd.github+json", "User-Agent": "gh-zh-card-brief"}
     tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if tok:
         h["Authorization"] = f"Bearer {tok}"
-    meta_r = requests.get(f"https://api.github.com/repos/{slug}", headers=h, timeout=25)
+    meta_r = S.get(f"https://api.github.com/repos/{slug}", headers=h, timeout=25)
     if meta_r.status_code != 200:
         raise SystemExit(f"取仓库失败 {meta_r.status_code}: {meta_r.text[:200]}")
     d = meta_r.json()
@@ -295,7 +299,7 @@ def fetch_bundle(slug: str) -> tuple[str, dict]:
         "description": d.get("description") or "", "pushed_at": d.get("pushed_at"),
         "archived": d.get("archived"), "created_at": d.get("created_at"),
     }
-    rd = requests.get(f"https://api.github.com/repos/{slug}/readme", headers=h, timeout=25)
+    rd = S.get(f"https://api.github.com/repos/{slug}/readme", headers=h, timeout=25)
     if rd.status_code != 200:
         return "", meta
     import base64
@@ -306,6 +310,47 @@ def fetch_bundle(slug: str) -> tuple[str, dict]:
     except Exception:  # noqa: BLE001
         text = ""
     return text, meta
+
+
+def skeleton(meta: dict, fetched_at: str, source: str) -> dict:
+    """生成 payload 骨架：数字和来源时间填好，**文案留空等人写**。
+
+    存在的理由：`card_build` 的档案会记「数字来自哪里」，可 36 份真实 payload 里
+    **一份 `stats_fetched_at` 都没有** —— 于是每张新卡的档案只能写「无法复核」。
+    根子在于「抓数据」和「写文案」是两步，抓完的数据没有落在 payload 里就被手抄了。
+    这里把抓到的数据直接写成骨架：数字不用抄、时间自动盖，文案字段留空当清单用。
+    """
+    full = meta.get("full_name") or meta.get("slug") or ""
+    owner, _, repo = full.partition("/")
+    topics = [t for t in (meta.get("topics") or []) if t][:3]
+    when = f"，抓取时间 {fetched_at}" if fetched_at else ""
+    payload = {
+        "_note": f"数字来自{source}{when}。"
+                 f"tagline / pain / for_who / start / verdict 五处需要人写 —— 写完跑 card_build.py。",
+        "owner": owner, "repo": repo, "url": f"https://github.com/{full}",
+        "name_zh": repo or full,
+        "tagline": "", "pain": [], "for_who": "", "start": "", "verdict": "",
+        "stars": meta.get("stars"), "forks": meta.get("forks"),
+        "language": meta.get("language"), "license": meta.get("license"),
+        "updated": meta.get("pushed_at"),
+        "stats_fetched_at": fetched_at or None,
+        "topics": topics,
+    }
+    return payload
+
+
+def payload_path_for(slug: str, args) -> Path | None:
+    if args.payload:
+        return Path(args.payload)
+    if args.payload_dir:
+        return Path(args.payload_dir) / (slug.replace("/", "__") + ".json")
+    return None
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 # ---------------------------------------------------------------- 自检
@@ -406,6 +451,21 @@ def selftest() -> int:
     empty = brief_from("", {"full_name": "demo/empty", "stars": 1})
     check("空 README 不崩", "demo/empty" in empty and "★ 1" in empty)
 
+    # payload 骨架：数字要填、时间要盖、文案要留空（留空才会被 card_build 拦住）
+    meta = {"full_name": "OwNeR/repo", "stars": 1234, "forks": 56, "language": "Python",
+            "license": "MIT", "topics": ["a", "b", "c", "d"],
+            "pushed_at": "2026-12-01T00:00:00Z"}
+    sk = skeleton(meta, "2026-12-02T03:04:05Z", " GitHub API")
+    check("骨架拆出 owner/repo", sk["owner"] == "OwNeR" and sk["repo"] == "repo")
+    check("骨架带数字和来源时间",
+          sk["stars"] == 1234 and sk["stats_fetched_at"] == "2026-12-02T03:04:05Z")
+    check("topics 只留 3 个", sk["topics"] == ["a", "b", "c"], str(sk["topics"]))
+    check("文案字段留空（当作清单）",
+          sk["tagline"] == "" and sk["pain"] == [] and sk["verdict"] == "" and sk["start"] == "")
+    check("没有抓取时间就不盖时间戳",
+          skeleton(meta, "", " 片段")["stats_fetched_at"] is None)
+    check("骨架是合法 JSON", json.loads(json.dumps(sk, ensure_ascii=False)) == sk)
+
     return _done(ok)
 
 
@@ -425,6 +485,8 @@ def main() -> int:
     ap.add_argument("--chars", type=int, default=2200, help="简报最长多少字")
     ap.add_argument("--json", dest="as_json", action="store_true")
     ap.add_argument("--save", help="把简报写到这个目录（每个仓库一个 .md）")
+    ap.add_argument("--payload", help="顺手写一个 payload 骨架（数字已填、文案留空）")
+    ap.add_argument("--payload-dir", help="--candidates 时每个仓库写一个骨架到这个目录")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
 
@@ -438,32 +500,32 @@ def main() -> int:
         items = data.get("items") if isinstance(data, dict) else data
         for it in (items or [])[:args.top]:
             slug = it.get("full_name") or ""
-            meta = {k: it.get(k) for k in ("full_name", "stars", "language", "license",
-                                           "topics", "description", "pushed_at")}
+            meta = {k: it.get(k) for k in ("full_name", "stars", "forks", "language",
+                                           "license", "topics", "description", "pushed_at")}
             meta["slug"] = slug
             snippet = it.get("readme") or ""
             text = snippet
-            full = False
+            fetched_at = None
             if args.full and slug:
                 try:
                     fetched, fmeta = fetch_bundle(slug)
                     if fetched:
-                        text, full = fetched, True
+                        text, fetched_at = fetched, _now_iso()
                         meta = {**meta, **{k: v for k, v in fmeta.items() if v}}
                 except SystemExit as e:
                     print(f"[提示] {slug} 取全文失败（{e}），用片段", file=sys.stderr)
-            jobs.append((slug, text, {**meta, "_full": full, "_snippet": not full}))
+            jobs.append((slug, text, {**meta, "_snippet": fetched_at is None}, fetched_at))
         if not jobs:
             raise SystemExit("candidates.json 里没有可用的条目")
 
     elif args.readme_file:
         slug = args.slug or Path(args.readme_file).stem
         text = Path(args.readme_file).read_text(encoding="utf-8", errors="replace")
-        jobs.append((slug, text, {"slug": slug, "full_name": slug}))
+        jobs.append((slug, text, {"slug": slug, "full_name": slug}, None))
 
     elif args.slug:
         text, meta = fetch_bundle(args.slug)
-        jobs.append((args.slug, text, meta))
+        jobs.append((args.slug, text, meta, _now_iso()))
 
     else:
         ap.error("需要 owner/repo，或 --readme-file，或 --candidates")
@@ -473,9 +535,18 @@ def main() -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
 
     results = []
-    for slug, text, meta in jobs:
+    for slug, text, meta, fetched_at in jobs:
         was_snippet = meta.pop("_snippet", False)
-        meta.pop("_full", None)
+        # payload 骨架：数字和抓取时间落盘，文案留空（写它就是下一步）
+        target = payload_path_for(slug, args)
+        if target is not None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            sk = skeleton(meta, fetched_at or "", " GitHub API" if fetched_at
+                          else " daily_pick 存的片段")
+            target.write_text(json.dumps(sk, ensure_ascii=False, indent=1) + "\n",
+                              encoding="utf-8")
+            stamp = fetched_at or "无（片段的时间未知）"
+            print(f"[payload] {target}（数字抓取时间 {stamp}；5 个文案字段待填）")
         if not text:
             note = f"== {slug} ==\n（没有取到 README：可能仓库没有 README，或片段是空的）"
             print(note)

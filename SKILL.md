@@ -27,6 +27,8 @@ python gh_card.py --fetch owner/repo --payload p.json --out out/
 - **数字只能来自 API，或用户提供的已核实数据。** 禁止凭印象填
 - 网络不通（代理重置等）时用 `--offline`，把核实过的数字写进 payload
 - API 限流 60 次/小时（未带 token）：设 `GITHUB_TOKEN` 环境变量可到 5000 次/小时
+- **不要为了「让 `--fetch` 通」去设 `HTTPS_PROXY`**：本工具一律不读系统代理（这台机器的系统代理是坏的）。
+  真要走代理，设 `GH_ZH_CARD_PROXY=http://…` —— 只有它会被用。
 
 ### 2. 读 README，再写文案
 
@@ -35,13 +37,17 @@ python gh_card.py --fetch owner/repo --payload p.json --out out/
 **先把它压成简报**（省掉读三千字英文的税，也避免把安装命令抄错）：
 
 ```bash
-python repo_brief.py owner/repo
-python repo_brief.py --candidates daily/<date>/candidates.json --top 3 --full
+python repo_brief.py owner/repo --payload p.json
+python repo_brief.py --candidates daily/<date>/candidates.json --top 3 --full --payload-dir daily/<date>
 ```
 
 简报给三样东西：**前两段真话**（清掉徽章/图片/HTML）、**README 结构**（前 12 个标题）、
 **原样摘出的命令**（一个字符没改）。前两段里会优先挑一段中文 —— README 后面作者用中文写的
 「为什么做这个」，往往比英文摘要更接近卡片要说的话。
+
+带 `--payload` 时顺手写好 **payload 骨架**：数字 / 许可证 / topics / 更新时间 / **抓取时间**
+都已填好，`tagline / pain / for_who / start / verdict` 留空当清单。**别手抄数字** —— 手抄会漏掉
+抓取时间，那张卡的档案以后就只能写「无法复核」。骨架填完直接 `card_build.py`；没填完它会被拦住。
 
 它不评价项目好坏、不写中文文案。判断和写字还是你的事。
 

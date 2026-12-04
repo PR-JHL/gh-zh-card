@@ -252,6 +252,24 @@ def check_fit_ident() -> list[str]:
     return bad
 
 
+def check_api_session() -> list[str]:
+    """抓数据用的 session 不许读系统代理。
+
+    这台机器的系统代理是坏的：`requests` 默认会从环境变量/注册表里捡到它，然后连
+    api.github.com 直接被掐断，还报成「设 HTTPS_PROXY 再试」——正是坏掉的那条路。
+    这条护栏只查「有没有把 trust_env 关掉」，不联网。
+    """
+    if getattr(gh_card, "requests", None) is None:
+        return []
+    s = gh_card._api_session()
+    bad = []
+    if s.trust_env:
+        bad.append("session.trust_env 是 True：会读环境变量 / 注册表里的代理")
+    if "gh-card" not in (s.headers.get("User-Agent") or ""):
+        bad.append("User-Agent 丢了（GitHub 会限流或拒绝）")
+    return bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="把所有风格都渲染一遍并自检")
     ap.add_argument("--quick", action="store_true", help="只跑 6 套代表风格")
@@ -287,7 +305,9 @@ def main() -> int:
         print(f"渲染时钟冻结在 {frozen}（页脚有「N 天前」，不冻结就没法逐张比 sha256）")
     ident_bad = check_fit_ident()
     print(f"标识符行护栏 {'✓ 原样 / 缩字号 / 中间省略 三条路都对' if not ident_bad else '✗ ' + ident_bad[0]}")
-    report = {"styles": len(style_files), "fixtures": [], "ok": not ident_bad,
+    api_bad = check_api_session()
+    print(f"抓数据 session 护栏 {'✓ 不读系统代理' if not api_bad else '✗ ' + api_bad[0]}")
+    report = {"styles": len(style_files), "fixtures": [], "ok": not ident_bad and not api_bad,
               "jobs": jobs, "frozen_clock": frozen}
     started = time.perf_counter()
     results = run_all(fixtures, [sf.stem for sf in style_files], jobs, frozen)

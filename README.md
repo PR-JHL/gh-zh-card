@@ -96,13 +96,23 @@ python gh_card.py --payload payloads/pinky.json --offline --out examples/ --name
 
 ```bash
 python repo_brief.py meta/astryx                       # 抓 README + 元数据
-python repo_brief.py --candidates daily/2026-11-30/candidates.json --top 3 --full
-python repo_brief.py --readme-file README.md   # 离线
+python repo_brief.py meta/astryx --payload p.json      # 顺手写一个 payload 骨架
+python repo_brief.py --candidates daily/2026-11-30/candidates.json --top 3 --full --payload-dir daily/2026-11-30
+python repo_brief.py --readme-file README.md           # 离线
 ```
 
 它只做三件事，不做判断：清掉徽章/图片/HTML 留下**前两段真话**、列出 **README 结构**、
 把**命令原样摘出来**（一个字符都不改 —— 抄错命令比不写更糟）。它不评价项目好坏，也不写中文文案，
 那是 agent 的活。
+
+**`--payload` 写的是骨架**：数字、许可证、topics、更新时间和**抓取时间**已经填好（不用手抄），
+`tagline / pain / for_who / start / verdict` 留空当作清单。空着的骨架过不了 `card_build.py`
+（`E_FIELD_MISSING`，连图都不出），所以不存在「忘了填就发出去」。
+
+这一步是为了补上一个真实的洞：`card_build` 的档案会记「数字来自哪里」，可之前 36 份真实 payload
+**一份 `stats_fetched_at` 都没有** —— 每张新卡的档案只能写「无法复核」。抓到的数据直接落成骨架，
+时间就自动盖上了；而用 daily_pick 的 1800 字片段生成骨架时**不会乱盖时间**（写 `null`），
+因为那批数字的抓取时间本来就不知道。
 
 真实效果（三个仓库实测）：README 6991 字 → 简报 1279 字（18%），11703 字 → 1289 字（11%），
 摘出的命令**逐条都能在原文里逐字找到**；其中两个仓库的简报直接给出了当初卡片上用的那条命令。
@@ -314,6 +324,10 @@ gh-zh-card · github.com/PR-JHL/gh-zh-card
 - 反过来，文案太薄时 `--check` 只能提醒（`THIN_CARD`），补内容这件事机器替不了
 - `owner/repo` 或话题特别长时，卡上会被缩字号或中间省略 —— 那是仓库数据，脚本改不了它
 - 需要本地中文字体：Windows 微软雅黑 / macOS 苹方 / Linux Noto CJK
+- **不读系统代理**：所有联网入口（`--fetch`、`daily_pick`、`copy_check --online`、`card_build --online`、
+  `repo_brief`、`build_collection`）都用 `trust_env=False` 的 session。原因是这台机器的系统代理坏过 ——
+  `requests` 会从环境变量/注册表里捡到它，把请求掐断，还报成「设 HTTPS_PROXY 再试」（正是坏掉的那条路）。
+  真要走代理就设 `GH_ZH_CARD_PROXY=http://…`，只有它会生效。
 - 排版只支持中文 + 英文混排；纯日文/韩文可能缺字形（`--check` 会报出豆腐块）
 
 ## English
