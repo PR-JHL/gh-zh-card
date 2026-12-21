@@ -126,10 +126,20 @@ python gh_card.py --payload p.json --offline --out out/ --name 01-slug --md --ca
 
 **风格不能乱配。** 一个桌面宠物项目套「流浪地球」会显得可笑；一个工业软件套柔光紫也不对。拿不准就用 `obsidian`。
 
+**拿不准哪套好看？先出一张对比图再定**（44 套里选一套，光看名字选不出来）：
+
+```bash
+python style_sheet.py p.json              # 12 套代表风格，一格一张，每格带自检结论
+python style_sheet.py p.json --all        # 全部 44 套
+```
+
+每格下面写着这套风格的自检结论：如果某套会让这张卡缩字号或压坏版面，那里会标出来。
+
 产出：
 - `out/01-slug.png` —— 卡片，1080×1440（小红书 3:4 / 公众号 / X 长图都能用）
 - `out/01-slug.md` —— Markdown 版，可直接做 issue / 公众号正文
-- `out/01-slug.caption.txt` —— 自媒体文案 + hashtag
+- `out/01-slug.caption.txt` —— 自媒体文案 + hashtag：钩子 → 痛点 → **一句话结论** → **怎么开始** → 适合谁 → 链接。
+  命令是原样、不带 `$` 的，读者能直接复制去终端
 - `out/01-slug.card.json` —— 卡片档案（数字来源、风格、sha256、能不能发）
 
 ### 5. 自检（必做）
@@ -157,6 +167,28 @@ python gh_card.py --payload p.json --offline --out out/ --check
 省掉放不下的，`--check` 里只会出一条 `[信息] DATA_FITTED`。别为了它去改数据。
 
 **「文案的问题」用 `copy_check.py` 管（渲染前），「版面的问题」用 `--check` 管（渲染后）。**
+
+**出完一整批之后**，别一张张点开看，跑一次汇总：
+
+```bash
+python daily_report.py                    # 最新一天；--all 看所有日期
+```
+
+它把每张卡的 `.card.json` 档案读回来，报「这批能不能发」：被闸门拦下的、**出卡后又改过 payload 的**
+（sha256 对不上，图已过期）、有图但没档案的、数字没有来源或太旧的。退出码 1 就别整批发。
+
+### 6. 提升进合集（值得留下的卡）
+
+daily 是每天冒新卡的那一层；**合集**（`collection/`）是策展的那一层。一张 daily 卡想进合集，
+别手改 JSON（期号 / 风格映射 / 期条目 / 卡条目四处，漏一处页面就渲染错）：
+
+```bash
+python promote.py daily/<date>/<slug>.json --theme "这期讲什么"
+python collection/build_collection.py      # 重新出合集页
+```
+
+期号自动取下一个空着的；风格取这张卡实际渲过的那套（读 `.card.json`）；期主题留空就写「（待补主题）」，
+主题是要人判断的，那一步替不了。
 
 **改了排版/风格之后**（这是维护工具本身时才做的事），别只看「有没有报错」，还要看「动了哪些卡」：
 
@@ -186,6 +218,8 @@ python daily_pick.py --count 5             # 正式抓，写 daily/<date>/candid
 - `daily/_prefs.json`：`exclude` = 不要的（**整词**命中 topic/描述/仓库名就跳过），`boost` = 多找的
   （同一类里排前面：偏好命中优先，再看星数）。改这个文件就改挑项目的口味，不用动代码；`--no-prefs` 临时忽略。
 - 同名 / 同描述的克隆仓（换 owner 重发的那种）只留一个。
+- 已经在 `daily/_featured.json` 里出过卡的、**以及在合集 `collection/collection.json` 里出过卡的**，
+  都不会再被挑（合集有自己的一份卡清单，以前没算进查重，2026-12-14 修）。
 - **自动挑只是初筛。** 候选里混着「无源码只给下载链接」「README 全是营销话术」的仓库，
   出卡前要自己判断，宁可只出 4 张，也不给这种东西做推荐卡。
 

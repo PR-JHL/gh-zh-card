@@ -298,6 +298,27 @@ def selftest() -> int:
         check("报告里有结论行", "结论：可以发" in text)
         check("报告里点明了数字来源", "来源时间" in text)
 
+        # 文案（caption）和 markdown 是真正被复制粘贴出去的两份，别把「结论」和「怎么开始」丢了
+        caption = (out / "good.caption.txt").read_text(encoding="utf-8")
+        md = (out / "good.md").read_text(encoding="utf-8")
+        check("caption 里有结论", "一句话：" in caption and good["verdict"] in caption)
+        check("caption 里有怎么开始（命令原样、不带 $）",
+              "怎么开始：" in caption and good["start"] in caption
+              and f"$ {good['start']}" not in caption)
+        check("markdown 里有结论", f"**结论**：{good['verdict']}" in md)
+        check("markdown 里有命令块", f"```bash\n{good['start']}\n```" in md)
+        check("caption 别失控（<800 字）", len(caption) < 800, str(len(caption)))
+        thin_cap = (out / "thin.caption.txt").read_text(encoding="utf-8") \
+            if (out / "thin.caption.txt").exists() else ""
+        check("没有 start 的卡不会留一行空的「怎么开始」", "怎么开始：" not in thin_cap, thin_cap[:80])
+
+        # 拿错文件（比如把一张卡片档案当一个 payload）时：函数不许崩，也不许写出空的「仓库：」行
+        junk = {"schema": 1, "stem": "x", "stats": {"stars": 1}}
+        jcap = gh_card.to_caption(junk)
+        jmd = gh_card.to_markdown(junk)
+        check("非 payload 输入不崩", "（未命名）" in jmd and "#GitHub" in jcap)
+        check("没有链接时不写空的「仓库：」", "仓库：" not in jcap and "**仓库**：" not in jmd)
+
         # 输出目录不存在时自己建（第一次出卡最常见的用法）
         deep = Path(td) / "a" / "b" / "c"
         deep_res = build(paths["good"], "obsidian", deep, name="deep")

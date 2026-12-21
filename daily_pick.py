@@ -85,6 +85,34 @@ def save_state(st: dict) -> None:
     STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def collection_repos() -> set[str]:
+    """合集里已经出过卡的仓库（小写）。
+
+    `collection/collection.json` 是本地文件（不进仓库），有自己的 18 张卡 —— 这些从没记进
+    `daily/_featured.json`。不把它们算进「已出过」，daily_pick 会把合集里做过卡的仓库当新候选
+    再挑一次。合集存在就一起查重；不存在（别人克隆了这个仓库）就跳过。
+    """
+    p = HERE / "collection" / "collection.json"
+    if not p.exists():
+        return set()
+    try:
+        cards = json.loads(p.read_text(encoding="utf-8")).get("cards") or []
+    except ValueError:
+        return set()
+    out = set()
+    for c in cards:
+        if isinstance(c, dict) and c.get("owner") and c.get("repo"):
+            out.add(f"{c['owner']}/{c['repo']}".lower())
+    return out
+
+
+def featured_set(st: dict) -> set[str]:
+    """已经出过卡的仓库（小写）：daily 的账本 + 合集里的卡。"""
+    out = {str(k).lower() for k in (st.get("featured") or {})}
+    out |= collection_repos()
+    return out
+
+
 def load_prefs() -> dict:
     """读 daily/_prefs.json；不存在就按默认偏好建一份，方便直接改。"""
     prefs = dict(DEFAULT_PREFS)
@@ -161,7 +189,65 @@ def readme_snippet(full: str, chars: int = 1800) -> str:
         return ""
 
 
-def main() -> None:
+def selftest() -> int:
+    """离线自检：只查「已出过」集合怎么算，不联网。
+
+    为什么这块值得测：合集（collection/）有自己的一份卡清单，却从来没进 daily/_featured.json。
+    2026-12-14 才发现 —— 之前那 18 个仓库出过合集卡，daily_pick 却会把它们当新候选再挑一次。
+    """
+    import tempfile as _tf
+
+    ok = True
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        ok = ok and bool(cond)
+        print(f"  {name:44} {'✓' if cond else '✗'}  {'' if cond else detail}")
+
+    print("daily_pick 自检")
+    global HERE
+    old_here = HERE
+    with _tf.TemporaryDirectory() as td:
+        fake = Path(td)
+        (fake / "collection").mkdir()
+        (fake / "collection" / "collection.json").write_text(json.dumps({
+            "cards": [{"owner": "Owner", "repo": "Repo"}, {"owner": "a", "repo": "b"}],
+        }), encoding="utf-8")
+        HERE = fake
+        try:
+            repos = collection_repos()
+            fs = featured_set({"featured": {"Other/Thing": {"date": "2026-12-01"}}})
+        finally:
+            HERE = old_here
+        check("合集里的卡被读进来（转小写）", repos == {"owner/repo", "a/b"}, str(repos))
+        check("featured_set = 账本 + 合集", fs == {"other/thing", "owner/repo", "a/b"}, str(fs))
+        check("账本键大小写不敏感", "other/thing" in fs)
+        check("合集里的仓库也在 featured_set 里", "owner/repo" in fs)
+
+        empty = Path(td) / "nope"
+        empty.mkdir()
+        HERE = empty
+        try:
+            r2 = collection_repos()
+            f2 = featured_set({"featured": {"x/y": {}}})
+        finally:
+            HERE = old_here
+        check("没有 collection 目录时不崩、只认账本", r2 == set() and f2 == {"x/y"}, str(f2))
+
+        (empty / "collection").mkdir()
+        (empty / "collection" / "collection.json").write_text("{not json", encoding="utf-8")
+        HERE = empty
+        try:
+            r3 = collection_repos()
+        finally:
+            HERE = old_here
+        check("合集 JSON 坏了也不崩", r3 == set(), str(r3))
+
+    print("\n结果:", "通过" if ok else "失败")
+    return 0 if ok else 1
+
+
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--count", type=int, default=5)
     ap.add_argument("--days", type=int, default=7, help="只看最近 N 天新建/推送的")
@@ -169,7 +255,10 @@ def main() -> None:
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="只看挑中什么，不写文件、不记账")
     ap.add_argument("--no-prefs", action="store_true", help="忽略 daily/_prefs.json")
+    ap.add_argument("--selftest", action="store_true", help="跑自带用例（离线）")
     args = ap.parse_args()
+    if args.selftest:
+        return selftest()
 
     st = load_state()
     prefs = {} if args.no_prefs else load_prefs()
@@ -191,7 +280,8 @@ def main() -> None:
 
     # GitHub 的 owner/repo 不区分大小写，改个大小写就是同一个仓库，
     # 所以查重也统一转小写比较（仓库改名换大小写后会重新出现在搜索里）。
-    featured_ci = {k.lower() for k in st["featured"]}
+    # 合集里的卡（collection/collection.json）也要算「已出过」，否则会被当新候选再挑一次。
+    featured_ci = featured_set(st)
 
     picked: list[dict] = []
     seen: set[str] = set()
@@ -288,7 +378,8 @@ def main() -> None:
     print("  （--full 会取全文并刷新数字；骨架里的 stats_fetched_at 就是这次抓取的时间）")
     print("然后：")
     print(f"  python card_build.py daily/{today}/<slug>.json --style <id>   # 体检+渲染+自检+档案")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

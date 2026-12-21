@@ -1162,9 +1162,13 @@ def to_markdown(payload: dict) -> str:
     payload, _, blocked = normalize_payload(payload)
     if blocked:
         raise PayloadError("；".join(n["message"] for n in blocked))
-    url = payload.get("url") or f"https://github.com/{payload['owner']}/{payload['repo']}"
+    # 没有 owner/repo 也别崩（这份东西可能根本不是 payload，比如一张卡片档案）：
+    # 拿不到链接就不写链接那一行，而不是抛 KeyError
+    url = payload.get("url") or (
+        f"https://github.com/{payload['owner']}/{payload['repo']}"
+        if payload.get("owner") and payload.get("repo") else "")
     lines = [
-        f"# {payload.get('name_zh', payload['repo'])}",
+        f"# {payload.get('name_zh') or payload.get('repo') or '（未命名）'}",
         "",
         f"> {payload.get('tagline', '')}",
         "",
@@ -1174,6 +1178,9 @@ def to_markdown(payload: dict) -> str:
         lines += ["**它能解决什么**", ""]
         lines += [f"- {p}" for p in pains]
         lines += [""]
+    # 结论：卡片上有，markdown 以前漏了 —— 而「该不该用」正是这张卡要说的话
+    if payload.get("verdict"):
+        lines += [f"**结论**：{payload['verdict']}", ""]
     if payload.get("for_who"):
         lines += [f"**适合谁**：{payload['for_who']}", ""]
     start = payload.get("start") or payload.get("install")
@@ -1182,7 +1189,8 @@ def to_markdown(payload: dict) -> str:
             lines += ["**怎么开始**", "", start, ""]
         else:
             lines += ["**怎么装**", "", "```bash", start, "```", ""]
-    lines += [f"**仓库**：{url}", ""]
+    if url:
+        lines += [f"**仓库**：{url}", ""]
     lines += [
         f"★ {fmt_num(payload.get('stars'))} · {payload.get('language', '—')}"
         f" · {payload.get('license', '—')} · 更新于 {fmt_age(payload.get('updated'))}"
@@ -1191,11 +1199,20 @@ def to_markdown(payload: dict) -> str:
 
 
 def to_caption(payload: dict) -> str:
-    """给自媒体用的一段文案，可直接粘。"""
+    """给自媒体用的一段文案，可直接粘。
+
+    顺序按「刷到的人会怎么读」排：钩子 → 痛 → **结论** → **怎么开始** → 适合谁 → 链接。
+    以前这里漏了结论和怎么开始 —— 恰恰是卡片最想说的两句；而文案就是要被复制粘贴的那份，
+    少了「怎么开始」，读者看完还得自己点进仓库找。
+    """
     payload, _, blocked = normalize_payload(payload)
     if blocked:
         raise PayloadError("；".join(n["message"] for n in blocked))
-    url = payload.get("url") or f"https://github.com/{payload['owner']}/{payload['repo']}"
+    # 没有 owner/repo 也别崩（这份东西可能根本不是 payload，比如一张卡片档案）：
+    # 拿不到链接就不写链接那一行，而不是抛 KeyError
+    url = payload.get("url") or (
+        f"https://github.com/{payload['owner']}/{payload['repo']}"
+        if payload.get("owner") and payload.get("repo") else "")
     pains = payload.get("pain") or []
     body = [
         f"{payload.get('tagline', '')}",
@@ -1204,9 +1221,16 @@ def to_caption(payload: dict) -> str:
     if pains:
         body += [f"· {p}" for p in pains]
         body += [""]
+    if payload.get("verdict"):
+        body += [f"一句话：{payload['verdict']}", ""]
+    start = payload.get("start") or payload.get("install")
+    if start:
+        # 命令不加 `$`：文案里的命令是给人直接复制去终端跑的，带提示符会被一起复制
+        body += [f"怎么开始：{start}", ""]
     if payload.get("for_who"):
         body += [f"适合：{payload['for_who']}", ""]
-    body += [f"仓库：{url}", ""]
+    if url:
+        body += [f"仓库：{url}", ""]
     tags = ["#GitHub", "#开源项目", "#AI工具", "#程序员"]
     for t in (payload.get("topics") or [])[:3]:
         tags.append("#" + str(t).replace("-", "").replace("_", ""))

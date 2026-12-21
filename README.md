@@ -90,7 +90,7 @@ python gh_card.py --payload payloads/pinky.json --offline --out examples/ --name
 |---|---|
 | `*.png` | 1080×1440 卡片，小红书 3:4 / 公众号 / X 长图通用 |
 | `*.md` | Markdown 版，做 issue、公众号正文 |
-| `*.caption.txt` | 自媒体文案 + hashtag |
+| `*.caption.txt` | 自媒体文案 + hashtag —— **带一句结论和「怎么开始」**，命令原样、不带 `$`，可以直接复制去终端 |
 
 ## 写文案之前：把 README 压成简报
 
@@ -120,6 +120,62 @@ python repo_brief.py --readme-file README.md           # 离线
 一个诚实的细节：`daily_pick` 存的是 **1800 字的截断片段**，用它出的简报会缺结构和命令 ——
 所以简报开头会明说「只有 1800 字片段」，`--full` 则会去取全文并顺手刷新数字。
 
+## 出完一批之后：这批能不能发
+
+```bash
+python daily_report.py                     # 最新一天
+python daily_report.py daily/2026-12-07    # 指定日期
+python daily_report.py --all               # 所有日期
+```
+
+`card_build.py` 给每张卡写了一份 `<name>.card.json`（数字、来源时间、风格、sha256、能不能发）。
+这个命令把档案**读回来**，回答「这一批现在能不能发」：
+
+```
+daily/2026-12-07 · 5 份 payload（0 天前）
+  可以发 5 / 5 · 数字有来源 5 / 5
+  ✓ google-deepmind__formal-papers   ★  911  mondrian      数字   0天
+  ✓ xikhar__pixelcore                ★  819  pixel-8bit    数字   0天
+  结论：这批可以发。
+```
+
+它查四种「发出去会出事」：
+
+| 情况 | 为什么要查 |
+|---|---|
+| 被闸门拦下（`publishable: false`） | 版面或文案有错，本来就不该发 |
+| **出卡后又改过 payload**（sha256 对不上） | 图上的字和 payload 已经不是一回事了 |
+| 有图但没有档案 | 那张图没经过自检（漏跑 `card_build`，或者手搓的） |
+| 数字没有来源时间 / 太旧 | 最安静的一种：卡片看起来很新，数字其实是三周前的 |
+
+判据分两层，避免自己吓自己：**只对最近 3 天的批次下「能不能发」的结论**；更早的天数只报
+「历史批次 + 其中几张没有档案」，不判对错 —— 那些卡早就发过了，再判它「不能发」没有任何用处。
+只有 payload、还没有图的，算「还没出卡」，是正常中间状态。
+
+`--all` 时末尾还会给一个**数字时效汇总**（全部已出卡的档案一起算）：
+
+```
+数字时效（76 张有档案的卡）：14 张在 4 天内 · 35 张超过（27 张没来源）
+  最旧几张：Nwflower__Reims-Go（13 天前）、QuixiAI__nvdriver（13 天前）…
+  → 这些卡发出去前值得先重抓一次数字（`repo_brief --full` 会顺手刷新）
+```
+
+「整批都旧了」这个结论不汇总就看不见 —— 实测 2026-12-15：77% 的卡数字超过 4 天。
+
+退出码 0 = 这批可以发；1 = 有真问题（被拦 / 改过 / 有图没档案）。
+
+### 提升进合集（值得留下的卡）
+
+daily 是每天冒新卡的那一层；**合集**（`collection/`，本地策展）是值得留下的那一层。一张 daily 卡想进合集，别手改 JSON —— 期号、风格映射、期条目、卡条目四处，漏一处页面就渲染错：
+
+```bash
+python promote.py daily/2026-12-15/seeARMS__keystone.json --theme "agent 干活时它接住手"
+python collection/build_collection.py     # 重新出合集页
+```
+
+期号自动取下一个空着的；风格取这张卡**实际渲过的那套**（读 `.card.json`）；期主题留空就写「（待补主题）」——
+主题是要人判断的，那一步替不了。
+
 ## 风格
 
 卡片外观完全由 `styles/<id>.json` 决定，改配色不用碰代码：
@@ -144,6 +200,17 @@ python gh_card.py ... --style lofoten-aurora       # 罗弗敦极光（墨绿夜
 python gh_card.py ... --style sossusvlei-dune      # 纳米布沙丘（铁锈红 + 钴蓝）
 python gh_card.py ... --style swiss-international  # 瑞士国际主义（最稳的一套）
 ```
+
+**拿不准用哪套？先出一张对比图**，别靠名字猜：
+
+```bash
+python style_sheet.py p.json                 # 12 套代表风格（印刷 6 + 风光 6）
+python style_sheet.py p.json --all           # 全部 44 套
+python style_sheet.py p.json --styles obsidian,mondrian,alps-lake --cols 3
+```
+
+同一份 payload 渲成一组格子拼在一张图上，**每格下面是那套风格的自检结论**——哪套风格会把这张卡
+挤到缩字号、甚至压坏版面，当场就能看见，不用等发出去才发现。选好之后按上面的 `--style` 出正式图。
 
 风光片家族的规则是「**竖向渐变就是画面本身**」：`bg_top` 是天空上沿，`bg_bottom` 是地平线或水面。所以它们不是"换了颜色的纸"，是另一种东西。
 
@@ -278,6 +345,28 @@ python selftest.py --baseline docs/baseline.json --update-baseline # 确认改�
 `PAYLOAD_FIXED` —— 任何一条报不出来都算失败。
 
 `--sheet docs/long-copy.jpg` 还能拼一张「同一份超长文案在 8 套风格下的样子」，改排版前后对比很直观。
+
+### 一屏体检（改动多的时候用它）
+
+```bash
+python healthcheck.py          # 约 1 分钟（含 396 张渲染回归）
+python healthcheck.py --fast   # 跳过渲染回归
+```
+
+把五个脚本的自检、最近一批卡的状态、已出卡 payload 的文案体检串成一次调用，最后列出
+dev_log 里还没发布的条目；任何一项失败退出码 1。不想自己记七条命令时用它：
+
+```
+渲染回归（44 风格 × 9 样本）   通过   [基线] 比了 396 张，一致 396
+出卡闸门                     通过
+文案体检 / README 简报 / 档案汇总 / 风格对比   通过
+真实数据：最近一批卡            通过   结论：这批可以发。
+真实数据：已出卡的文案（39 张）    通过   0 个错误 / 13 个提醒
+结论：工具链健康，可以发。
+```
+
+它只查**已经出过卡**的 payload —— `repo_brief --payload` 生成的骨架还没有文案，那是正在写，
+不是缺陷；把「还没写完」判成「不健康」，这个体检就会天天误报。
 
 ## payload 字段
 
