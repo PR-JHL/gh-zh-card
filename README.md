@@ -8,7 +8,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![deps](https://img.shields.io/badge/deps-Pillow%20%2B%20requests-lightgrey)
-![license](https://img.shields.io/badge/license-MIT-green)
+![license](https://img.shields.io/badge/license-MITNC--1.0-green)
 
 </div>
 
