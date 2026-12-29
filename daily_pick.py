@@ -378,6 +378,10 @@ def main() -> int:
     print("  （--full 会取全文并刷新数字；骨架里的 stats_fetched_at 就是这次抓取的时间）")
     print("然后：")
     print(f"  python card_build.py daily/{today}/<slug>.json --style <id>   # 体检+渲染+自检+档案")
+    print()
+    print("最后：把今天挑中的仓库结算进 whale-echo 账本（晨报推荐后来怎么样了）：")
+    print(f"  python ..\\whale-echo\\echo.py collect    # 抓一遍现状，写账本 + 结算报告")
+    print("  （这一步别省 —— 账本靠它一天一天攒，断了「回音」就结算不了）")
     return 0
 
 
